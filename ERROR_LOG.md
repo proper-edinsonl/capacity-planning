@@ -33,6 +33,16 @@
 
 15. **A "Generate Baseline" / non-standard upload path can bypass the function that normally parses a sheet.** The plain button-driven Step 1 read (`pd.read_excel(uploaded_file)`) bypasses `_load_volume_aht()` entirely — so anything that function alone populates (`_srs_rid_email_map`, `_vol_file_bytes`, the `srs` sheet's Sr. Accountant resolution) is silently empty on that path. Any downstream helper that depends on those session keys needs its own self-contained fallback (re-derive from `df_clean` directly, or re-parse the raw uploaded file) rather than assuming one ingestion function always ran.
 
+16. **Required total must equal the sum of the role rows - every role must be listed.** Adding a role (GA II) in one place but not in the waterfall rows / totals / export makes "Required FTE" disagree with the rows. Add the role to every table that sums roles (main, POD, Sr, PSr, export waterfalls) and compare actual vs required with the same grouping (actual GA includes GA II).
+
+17. **Roles above Sr. and unlisted roles are normalised, never dropped.** Above-Sr roles -> Sr. Accountant; other unlisted role -> its ideal role; no ideal role -> Sr. Accountant. Use `_classify_role` / `_reassign_manager_role`; never hardcode a title list.
+
+18. **A lead is not always a Sr.** Direct-report maps built only for title "Sr. Accountant" miss General Accountant / GA II leads (a GA II with two reports showed none in the Sr waterfall). Check `by_lead_email` before assuming a person has no reports. `_process_hc_report` is cached: re-upload the HC report after changing it.
+
+19. **A comparison table must list every client of the file that feeds it.** The AI-forecast "Which hours to use?" table was built from the forecast only, so Initial Expected clients not in the forecast could not be selected. Outer-join on the file's clients.
+
+20. **Summary tables that must reach the export have to be saved when drawn.** The By POD / By SAM tables are computed inside the render; store them in `st.session_state` (`_pod_summary_export`, `_sam_summary_export`) and have the export builder read them - and note they only exist after the section was drawn.
+
 ---
 
 ## Error Entries
@@ -235,5 +245,53 @@ if not _el_gen.empty and not _ov_cascade_pods:
 **Fix Applied:** `_canon_pod()` applied at every POD ingestion/normalization point (3 sites in `_process_hc_report`, volume ingestion, `_build_client_master_map`, Step 3 cascade POD merge, POD tab/audit/reconciliation views) plus a defense-in-depth merge immediately before the `WF_POD` sheet-generation loop.
 
 **Prevention Rule:** See Prevention Rule #14.
+
+---
+
+### [2026-12-01] - Waterfall: General Accountant II missing, Required FTE != sum of role rows, above-Sr roles lost
+
+**Error:** GA II did not appear in the waterfalls; "Required FTE" did not match the sum of the rows; hours of roles above Sr. (or outside the AC1..Sr list) were not loaded into Sr./ideal role.
+
+**Root Cause:** GA II existed only inside General Accountant. Role normalisation lived in a few places, and the waterfall row builders summed a fixed role list without GA II.
+
+**Fix Applied:** `GA2_ROLE` / `GA2_DAILY_HOURS` (6 h/day), `_classify_role`, `_reassign_manager_role`, GA II rows in main/POD/Sr/PSr/export waterfalls, totals as sums of rows, `d_gen` = actual GA - (GA + GA II), cost per role incl. GA II ($2,350).
+
+**Prevention Rule:** #16, #17.
+
+---
+
+### [2026-12-01] - GA II lead with direct reports missing in the Sr waterfall
+
+**Error:** A General Accountant II with 2 direct reports did not appear (with her team) in the Sr waterfall.
+
+**Root Cause:** Direct reports were registered only for title "Sr. Accountant" (and supervision tiers); `by_ga_email` had `dr_total = 0`.
+
+**Fix Applied:** `by_lead_email` + real `dr_total` for GA; lookups in `_sr_hc_data`, `_hc_xp`, `_sr_hc_s4` fall back to it. Re-upload the HC report (cache).
+
+**Prevention Rule:** #18.
+
+---
+
+### [2026-12-01] - Initial Expected client not selectable in "Which hours to use?"
+
+**Error:** A client present in the Initial Expected file (Hometown Holdings LLC) did not appear in the AI-forecast table.
+
+**Root Cause:** `_build_ie_comparison_ai` started from the AI-predicted clients and left-joined the Initial Expected totals.
+
+**Fix Applied:** Outer-join the Initial Expected clients, then left-join Historical.
+
+**Prevention Rule:** #19.
+
+---
+
+### [2026-12-01] - Over/Under tables (By POD / By SAM) not in the export
+
+**Error:** New By POD / By Sr. Accounting Manager tables were not part of "Export all".
+
+**Root Cause:** The tables are built inside the render block; the export builder had no access to them.
+
+**Fix Applied:** Stored in `_pod_summary_export` / `_sam_summary_export` and written as `POD_*` / `SAM_*` sheets.
+
+**Prevention Rule:** #20.
 
 ---

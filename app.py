@@ -13,7 +13,7 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.preprocessing import OneHotEncoder
 
 # --- APP VERSION ---
-APP_VERSION = "v8.1.2026.10.20.11.51AM"
+APP_VERSION = "v8.1.2026.12.01.08.51AM"
 
 def _canon_pod(v):
     """Canonicalize a POD label's leading 'pod' token to uppercase ('Pod 6',
@@ -10085,7 +10085,6 @@ if "calc_data" in st.session_state:
 
                 if _dash_level in ('overall', 'pod'):
                     st.divider()
-                    st.markdown("#### By POD")
                     if 'POD' in _pod_df.columns:
                         _pod_df = _pod_df.copy()
                         _pod_df['POD'] = (
@@ -10097,6 +10096,73 @@ if "calc_data" in st.session_state:
                         _pod_df['POD'].unique().tolist() if 'POD' in _pod_df.columns else []
                     )
 
+                    # ── By Sr. Accounting Manager — same tables as By POD, one row per SAM;
+                    # a SAM covers every POD in their full downline (direct + indirect). ──
+                    _sam_groups_all = (_hc.get('sam_pod_groups', {}) if _hc else {}) or {}
+                    if _sam_groups_all and _pod_names and not _pod_df.empty:
+                        st.markdown("#### By Sr. Accounting Manager")
+                        _nrm = lambda x: str(x).lower().replace(' ', '').strip()
+                        _sam_fte, _sam_sa, _sam_tk = [], [], []
+                        _cov_norm = {_nrm(x) for _pl in _sam_groups_all.values() for x in _pl}
+                        _unc_hc = sorted({str(x) for x in _hc['by_pod_role']['POD'].dropna().unique() if _nrm(x) not in _cov_norm}) if _hc else []
+                        _unc_cli = [x for x in _pod_names if _nrm(x) not in _cov_norm]
+                        _sam_iter = sorted(_sam_groups_all.items())
+                        if _unc_hc or _unc_cli:
+                            _sam_iter.append(('No Sr. Accounting Manager', sorted(set(_unc_hc) | set(_unc_cli))))
+                        for _sam_nm, _sam_pods in _sam_iter:
+                            _mem_norm = {_nrm(x) for x in _sam_pods}
+                            _mem_cli = [x for x in _pod_names if _nrm(x) in _mem_norm]
+                            _s_tot = _pod_df[_pod_df['POD'].isin(_mem_cli) & (_pod_df['Required Role'] == '>>> POD TOTAL')]
+                            _s_rol = _pod_df[_pod_df['POD'].isin(_mem_cli) & (_pod_df['Required Role'] != '>>> POD TOTAL')]
+                            _s_emp = [e for e in ((_hc.get('employees') or []) if _hc else []) if _nrm(e['pod']) in _mem_norm]
+                            _hbp_x = _hc['by_pod_role']
+                            _act_x = int(_hbp_x[_hbp_x['POD'].apply(_nrm).isin(_mem_norm)]['HC'].sum()) if _hc else 0
+                            _rf = {'Sr. Accounting Manager': _sam_nm, 'PODs': ', '.join(_sam_pods), 'Actual HC': _act_x if _act_x > 0 else '—'}
+                            _ra, _rt = {'Sr. Accounting Manager': _sam_nm, 'PODs': ', '.join(_sam_pods)}, {'Sr. Accounting Manager': _sam_nm, 'PODs': ', '.join(_sam_pods)}
+                            for _si, _smes in enumerate(meses_proyeccion):
+                                _lbl = f"M{_si+1} ({_smes})"
+                                _cf = f"M{_si+1} ({_smes}) - Final FTEs"
+                                _fte_t = float(_s_tot[_cf].sum()) if (not _s_tot.empty and _cf in _s_tot.columns) else 0.0
+                                _rf[_lbl] = round(_fte_t, 2) if _fte_t > 0 else '—'
+                                if not _s_emp:
+                                    _ra[_lbl] = _rt[_lbl] = '—'
+                                    continue
+                                _rq = lambda _rn: float(_s_rol[_s_rol['Required Role'] == _rn][_cf].sum()) if _cf in _s_rol.columns else 0.0
+                                _ms = pd.Timestamp((today + relativedelta(months=_month_offsets[_si])).replace(day=1))
+                                _me = _ms + relativedelta(months=1) - relativedelta(days=1)
+                                _dh = _compute_dynamic_hc(_s_emp, _ms, _me)
+                                _h1, _h2 = _dh.get('Accountant I', 0.0) or 0.0, _dh.get('Accountant II', 0.0) or 0.0
+                                _hg, _hs = _dh.get('General Accountant', 0.0) or 0.0, _dh.get('Sr. Accountant', 0.0) or 0.0
+                                _rq_task = _rq('Accountant I') + _rq('Accountant II') + _rq('General Accountant') + _rq(GA2_ROLE)
+                                _ra[_lbl] = round((_h1 + _h2 + _hg + _hs) - (_rq_task + _rq('Sr. Accountant')), 2)
+                                _rt[_lbl] = round((_h1 + _h2 + _hg) - _rq_task, 2)
+                            _sam_fte.append(_rf); _sam_sa.append(_ra); _sam_tk.append(_rt)
+                        _sam_exp = {}
+                        for _t_title, _t_rows, _t_sheet in (
+                            ("##### 📊 FTE Summary by Sr. Accounting Manager", _sam_fte, 'SAM_FTE_Summary'),
+                            ("##### ⚖️ Over/Under by Sr. Accounting Manager — with Sr. Accountants (Actual HC − Required FTE)", _sam_sa, 'SAM_OverUnder_with_SA'),
+                            ("##### ⚖️ Over/Under by Sr. Accounting Manager — without Sr. Accountants (Task HC: AC1 + AC2 + GA)", _sam_tk, 'SAM_OverUnder_TaskHC'),
+                        ):
+                            if _t_rows:
+                                _t_df = pd.DataFrame(_t_rows)
+                                _num_cols = [c for c in _t_df.columns if c not in ('Sr. Accounting Manager', 'PODs')]
+                                _tot = {'Sr. Accounting Manager': 'TOTAL', 'PODs': ''}
+                                for _c in _num_cols:
+                                    _v = pd.to_numeric(_t_df[_c], errors='coerce')
+                                    _tot[_c] = (int(_v.sum()) if _c == 'Actual HC' else round(float(_v.sum()), 2)) if _v.notna().any() else '—'
+                                _t_df = pd.concat([_t_df, pd.DataFrame([_tot])], ignore_index=True).set_index('Sr. Accounting Manager')
+                                _sam_exp[_t_sheet] = _t_df
+                                st.markdown(_t_title)
+                                st.dataframe(
+                                    _t_df.reset_index(), hide_index=True, use_container_width=True,
+                                    height=min(600, (len(_t_rows) + 1) * 35 + 60),
+                                    column_config={'Sr. Accounting Manager': st.column_config.TextColumn(width='medium'),
+                                                   'PODs': st.column_config.TextColumn(width='large')},
+                                )
+                        st.session_state['_sam_summary_export'] = _sam_exp
+                        st.divider()
+
+                    st.markdown("#### By POD")
                     # ── FTE Summary Table (all PODs × 6 months) ──────────────────
                     if _pod_names and not _pod_df.empty:
                         st.markdown("##### 📊 FTE Summary by POD")
@@ -10129,6 +10195,51 @@ if "calc_data" in st.session_state:
                                 use_container_width=True,
                                 height=min(600, len(_fte_sum_rows) * 35 + 60),
                             )
+                        # ── Over/Under by POD: Actual HC − Required FTE (same month-by-month
+                        # dynamic HC as each POD's own waterfall). (+) = over, (−) = under.
+                        _ou_sa_rows, _ou_task_rows = [], []
+                        for _pn in _pod_names:
+                            _pn_norm = _norm_hc_pod_sum(_pn)
+                            _ou_pr = _pod_df[(_pod_df['POD'] == _pn) & (_pod_df['Required Role'] != '>>> POD TOTAL')]
+                            _ou_emp = [
+                                e for e in ((_hc.get('employees') or []) if _hc else [])
+                                if _norm_hc_pod_sum(e['pod']) == _pn_norm
+                            ]
+                            _r_sa, _r_tk = {'POD': _pn}, {'POD': _pn}
+                            for _si, _smes in enumerate(meses_proyeccion):
+                                _lbl = f"M{_si+1} ({_smes})"
+                                _cf = f"M{_si+1} ({_smes}) - Final FTEs"
+                                _req = lambda _rn: float(_ou_pr[_ou_pr['Required Role'] == _rn][_cf].sum()) if _cf in _ou_pr.columns else 0.0
+                                if not _ou_emp:
+                                    _r_sa[_lbl] = _r_tk[_lbl] = '—'
+                                    continue
+                                _ms = pd.Timestamp((today + relativedelta(months=_month_offsets[_si])).replace(day=1))
+                                _me = _ms + relativedelta(months=1) - relativedelta(days=1)
+                                _dh = _compute_dynamic_hc(_ou_emp, _ms, _me)
+                                _a1, _a2 = _dh.get('Accountant I', 0.0) or 0.0, _dh.get('Accountant II', 0.0) or 0.0
+                                _ag, _as = _dh.get('General Accountant', 0.0) or 0.0, _dh.get('Sr. Accountant', 0.0) or 0.0
+                                _rq_task = _req('Accountant I') + _req('Accountant II') + _req('General Accountant') + _req(GA2_ROLE)
+                                _rq_all = _rq_task + _req('Sr. Accountant')
+                                _r_sa[_lbl] = round((_a1 + _a2 + _ag + _as) - _rq_all, 2)
+                                _r_tk[_lbl] = round((_a1 + _a2 + _ag) - _rq_task, 2)
+                            _ou_sa_rows.append(_r_sa)
+                            _ou_task_rows.append(_r_tk)
+                        st.session_state['_pod_summary_export'] = {
+                            'POD_FTE_Summary': pd.DataFrame(_fte_sum_rows).set_index('POD') if _fte_sum_rows else pd.DataFrame(),
+                            'POD_OverUnder_with_SA': pd.DataFrame(_ou_sa_rows).set_index('POD') if _ou_sa_rows else pd.DataFrame(),
+                            'POD_OverUnder_TaskHC': pd.DataFrame(_ou_task_rows).set_index('POD') if _ou_task_rows else pd.DataFrame(),
+                        }
+                        for _ou_title, _ou_rows in (
+                            ("##### ⚖️ Over/Under by POD — with Sr. Accountants (Actual HC − Required FTE)", _ou_sa_rows),
+                            ("##### ⚖️ Over/Under by POD — without Sr. Accountants (Task HC: AC1 + AC2 + GA)", _ou_task_rows),
+                        ):
+                            if _ou_rows:
+                                st.markdown(_ou_title)
+                                st.dataframe(
+                                    pd.DataFrame(_ou_rows).set_index('POD'),
+                                    use_container_width=True,
+                                    height=min(600, len(_ou_rows) * 35 + 60),
+                                )
                         st.divider()
 
                     # ── Super Pod groups — all PODs in one Sr. Accounting Manager's
@@ -11910,6 +12021,10 @@ if "calc_data" in st.session_state:
             # Tab 3: Summary by POD
             _pod_summary_df = st.session_state.final_dashboards.get('pod', pd.DataFrame())
             _pod_summary_df.to_excel(writer, index=False, sheet_name='Summary_by_POD')
+            # Tab 3a: POD FTE summary + Over/Under (with SA / Task HC) — same tables as the By POD section
+            for _sn_pe, _df_pe in {**(st.session_state.get('_sam_summary_export') or {}), **(st.session_state.get('_pod_summary_export') or {})}.items():
+                if _df_pe is not None and not _df_pe.empty:
+                    _df_pe.to_excel(writer, sheet_name=_sn_pe)
             # Tab 4: POD x Sr. Accountant — aggregated by POD + Sr. (no Client column)
             _cli_pod_sr = st.session_state.final_dashboards['cliente'].copy()
             _psr_grp_cols = [c for c in ['POD', 'Sr. Accountant', 'Required Role'] if c in _cli_pod_sr.columns]
